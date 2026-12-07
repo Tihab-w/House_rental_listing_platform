@@ -39,8 +39,6 @@ export default function AddProperty() {
   const [uploadMode, setUploadMode] = useState('device'); // 'device' or 'url'
   const [manualUrl, setManualUrl] = useState('');
 
-  const [paymentMethod, setPaymentMethod] = useState('card');
-  const [card, setCard] = useState({ number: '', name: '', exp: '', cvc: '' });
 
   useEffect(() => {
     if (!id) return;
@@ -119,16 +117,6 @@ export default function AddProperty() {
     setForm(prev => ({ ...prev, images: prev.images.filter((_, idx) => idx !== indexToRemove) }));
   };
 
-  const validateCard = () => {
-    const num = card.number.replace(/\s/g, '');
-    if (num.length < 12) return 'Card number too short';
-    if (!/^\d+$/.test(num)) return 'Card number must be digits';
-    if (!card.name.trim()) return 'Enter cardholder name';
-    if (!/^\d{2}\/\d{2}$/.test(card.exp)) return 'Expiry must be MM/YY';
-    if (card.cvc.length < 3) return 'CVC must be at least 3 digits';
-    return null;
-  };
-
   const submit = async (e) => {
     e.preventDefault();
     setErr('');
@@ -171,11 +159,6 @@ export default function AddProperty() {
       return setErr(`At least 5 images required. You have ${form.images.length}.`);
     }
 
-    if (!id && paymentMethod === 'card') {
-      const v = validateCard();
-      if (v) return setErr('Payment error: ' + v);
-    }
-
     const payload = {
       ...form,
       price_per_night: price,
@@ -184,8 +167,7 @@ export default function AddProperty() {
       max_guests: guests,
       area_sqft: area,
       floor_number: form.floor_number !== '' ? Number(form.floor_number) : null,
-      year_built: form.year_built !== '' ? Number(form.year_built) : null,
-      payment_method: paymentMethod
+      year_built: form.year_built !== '' ? Number(form.year_built) : null
     };
 
     setSaving(true);
@@ -194,10 +176,8 @@ export default function AddProperty() {
         await api.put(`/properties/${id}`, payload);
         nav('/owner/properties');
       } else {
-        const r = await api.post('/properties', payload);
-        if (r.data && r.data.paid === false) {
-          alert(`✅ Listing submitted!\n\nYour bank transfer of ${LISTING_FEE} ETB is pending. Admin will verify it shortly.`);
-        }
+        await api.post('/properties', payload);
+        alert(`✅ Listing saved!\n\nIt goes live after you pay the one-time listing fee (${LISTING_FEE} ETB) and the admin verifies it. Next: press "Pay listing fee" on your listing.`);
         nav('/owner/properties');
       }
     } catch (e) {
@@ -317,7 +297,7 @@ export default function AddProperty() {
           <div style={{ marginBottom: 20 }}>
             <input
               type="url"
-              placeholder="https://images.unsplash.com/photo-..."
+              placeholder="https://… (secure https link to a photo you own)"
               value={manualUrl}
               onChange={e => setManualUrl(e.target.value)}
               style={{ marginBottom: 8 }}
@@ -337,36 +317,16 @@ export default function AddProperty() {
           ))}
         </div>
 
-        {/* PAYMENT */}
+        {/* LISTING FEE INFO */}
         {!id && (
-          <>
-            <h3 style={{ marginTop: 30 }}>Listing Fee</h3>
-            <div className="panel" style={{ background: '#f7f8fa', border: '1px solid #e5e8ee', padding: 20 }}>
-              <p style={{ marginBottom: 14 }}>A one-time fee of <b>{LISTING_FEE} ETB</b> is required to activate your listing.</p>
-              <div className="pay-methods">
-                {[{ id: 'card', label: '💳 Card' }, { id: 'paypal', label: '🅿 PayPal' }, { id: 'bank_transfer', label: '🏦 CBE Bank Transfer' }].map(m => (
-                  <label key={m.id} className={`pay-option ${paymentMethod === m.id ? 'active' : ''}`}>
-                    <input type="radio" name="feeMethod" checked={paymentMethod === m.id} onChange={() => setPaymentMethod(m.id)} />
-                    {m.label}
-                  </label>
-                ))}
-              </div>
-              {paymentMethod === 'card' && (
-                <div className="card-form">
-                  <input placeholder="Card Number (4242...)" value={card.number} onChange={e => setCard({ ...card, number: e.target.value })} />
-                  <input placeholder="Name on Card" value={card.name} onChange={e => setCard({ ...card, name: e.target.value })} />
-                  <div className="two">
-                    <input placeholder="MM/YY" value={card.exp} onChange={e => setCard({ ...card, exp: e.target.value })} />
-                    <input placeholder="CVC" value={card.cvc} onChange={e => setCard({ ...card, cvc: e.target.value })} />
-                  </div>
-                </div>
-              )}
-            </div>
-          </>
+          <div className="panel" style={{ background: '#f7f8fa', border: '1px solid #e5e8ee', padding: 20, marginTop: 30 }}>
+            <h3>Listing fee</h3>
+            <p>A one-time fee of <b>{LISTING_FEE} ETB</b> activates your listing. After saving, you will see the payment details on <b>My Listings</b>. Your listing goes live once the admin verifies your payment.</p>
+          </div>
         )}
 
         <button className="btn-primary full" disabled={saving || uploading} style={{ marginTop: 20 }}>
-          {saving ? 'Saving...' : id ? 'Save Changes' : `Publish Listing (${LISTING_FEE} ETB)`}
+          {saving ? 'Saving...' : id ? 'Save Changes' : 'Save Listing'}
         </button>
       </form>
     </div>

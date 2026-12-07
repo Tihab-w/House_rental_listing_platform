@@ -5,23 +5,32 @@ import { useAuth } from '../context/useAuth';
 export default function OwnerBookings() {
   const { socketReady } = useAuth();
   const [rows, setRows] = useState([]);
+  const [msg, setMsg] = useState('');
 
   const load = () => api.get('/bookings/owner').then(r => setRows(r.data)).catch(() => {});
   useEffect(() => { load(); }, [socketReady]);
 
   const update = async (id, status) => {
-    await api.patch(`/bookings/${id}/status`, { status });
-    load();
+    setMsg('');
+    try {
+      await api.patch(`/bookings/${id}/status`, { status });
+      load();
+    } catch (e) {
+      setMsg(e.response?.data?.error || 'Could not update the booking.');
+    }
   };
 
-  const verify = async (paymentId) => {
-    await api.patch(`/payments/${paymentId}/verify`);
-    load();
+  const payLabel = (b) => {
+    if (!b.payment_status) return 'Customer has not paid the service fee yet';
+    if (b.payment_status === 'pending') return 'Fee submitted — waiting for admin verification';
+    if (b.payment_status === 'paid') return 'Fee verified ✔';
+    return 'Last payment was rejected — customer must resubmit';
   };
 
   return (
     <div className="container section">
       <h1>Bookings</h1>
+      {msg && <div className="error">{msg}</div>}
       {rows.map(b => (
         <div key={b.id} className="booking-row">
           <img src={b.images?.[0]} alt="" />
@@ -30,19 +39,16 @@ export default function OwnerBookings() {
             <p className="muted">Customer: {b.customer_name} ({b.customer_email})</p>
             <p className="muted">{b.check_in} → {b.check_out} • {b.guests} guests</p>
             <p>Total: <b>ETB {b.total_price?.toLocaleString()}</b> · <span className={`status ${b.status}`}>{b.status}</span></p>
-            {b.payment_method && <p>Payment: <span className={`status ${b.payment_status}`}>{b.payment_status}</span> ({b.payment_method})</p>}
+            <p className="muted">{payLabel(b)}</p>
           </div>
           <div className="booking-actions">
             {b.status === 'pending' && (
               <>
-                <button className="btn-primary" onClick={() => update(b.id, 'confirmed')}>Accept</button>
+                <button className="btn-primary" disabled={b.payment_status !== 'paid'} onClick={() => update(b.id, 'confirmed')}>Accept</button>
                 <button className="btn-ghost" onClick={() => update(b.id, 'declined')}>Decline</button>
               </>
             )}
             {b.status === 'confirmed' && <button className="btn-ghost" onClick={() => update(b.id, 'completed')}>Mark completed</button>}
-            {b.payment_status === 'pending' && b.payment_method === 'bank_transfer' && b.payment_id && (
-              <button className="btn-primary" onClick={() => verify(b.payment_id)}>Verify payment</button>
-            )}
           </div>
         </div>
       ))}

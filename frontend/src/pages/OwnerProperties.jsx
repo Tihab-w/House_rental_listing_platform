@@ -1,20 +1,37 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../api';
+import ManualPayment from '../components/ManualPayment';
+
+const LISTING_FEE = 100;
 
 export default function OwnerProperties() {
   const [rows, setRows] = useState([]);
+  const [paying, setPaying] = useState(null); // property id whose payment form is open
   const load = () => api.get('/properties/mine').then(r => setRows(r.data)).catch(() => {});
   useEffect(() => { load(); }, []);
 
   const del = async (id) => {
-    if (!confirm('Delete listing?')) return;
+    if (!confirm('Delete listing? (If it already has bookings it will be hidden instead.)')) return;
     await api.delete(`/properties/${id}`);
     load();
   };
 
+  const submitFee = (propertyId) => async (data) => {
+    await api.post('/payments/listing', { property_id: propertyId, ...data });
+    setPaying(null);
+    load();
+  };
+
+  const badge = (p) => {
+    if (p.status === 'available') return <span className="status confirmed">Live</span>;
+    if (p.status === 'rejected') return <span className="status declined">Hidden by admin</span>;
+    if (p.fee_status === 'pending') return <span className="status pending">Fee submitted — waiting for admin</span>;
+    return <span className="status pending">Not live — listing fee needed</span>;
+  };
+
   return (
-    <div className="container section">
+    <div>
       <div className="row-between">
         <h1>My Listings</h1>
         <Link to="/owner/properties/new" className="btn-primary">+ Add property</Link>
@@ -26,8 +43,22 @@ export default function OwnerProperties() {
             <div className="card-body">
               <h3>{p.title}</h3>
               <p className="muted">{p.city}</p>
-              <p><b>${p.price_per_night}</b> / night</p>
-              <div className="row">
+              <p><b>ETB {Number(p.price_per_night).toLocaleString()}</b> / month</p>
+              <p>{badge(p)}</p>
+
+              {p.status === 'pending_payment' && p.fee_status === 'failed' && (
+                <div className="error">Payment not verified: {p.fee_reject_reason}. Please submit the correct reference.</div>
+              )}
+              {p.status === 'pending_payment' && p.fee_status !== 'pending' && (
+                paying === p.id
+                  ? <div className="panel" style={{ marginTop: 10 }}>
+                      <h4>Pay the listing fee: ETB {LISTING_FEE}</h4>
+                      <ManualPayment amount={LISTING_FEE} onSubmit={submitFee(p.id)} />
+                    </div>
+                  : <button className="btn-primary" style={{ marginTop: 8 }} onClick={() => setPaying(p.id)}>Pay listing fee (ETB {LISTING_FEE})</button>
+              )}
+
+              <div className="row" style={{ marginTop: 10 }}>
                 <Link to={`/owner/properties/${p.id}/edit`} className="btn-ghost">Edit</Link>
                 <button className="btn-ghost" onClick={() => del(p.id)}>Delete</button>
               </div>
@@ -35,6 +66,7 @@ export default function OwnerProperties() {
           </div>
         ))}
       </div>
+      {rows.length === 0 && <p className="muted">You have no listings yet.</p>}
     </div>
   );
 }
