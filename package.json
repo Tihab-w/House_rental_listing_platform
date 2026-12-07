@@ -1,0 +1,9 @@
+{
+  "name": "house-rental-platform",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "npm --prefix frontend install --include=dev && npm --prefix frontend run build && npm --prefix backend install",
+    "start": "node backend/server.js"
+  }
+}
