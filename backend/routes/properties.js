@@ -12,6 +12,12 @@ function parse(p) {
   };
 }
 
+// Photos must be our own uploads (/uploads/...) or a secure https link.
+function validImages(arr) {
+  return Array.isArray(arr) && arr.every(u =>
+    typeof u === 'string' && u.length < 500 && /^(\/uploads\/[\w.-]+|https:\/\/\S+)$/.test(u));
+}
+
 // Helper to validate numbers
 function isValidNum(val, { min = 0, integer = false } = {}) {
   const n = Number(val);
@@ -72,14 +78,20 @@ router.get('/', (req, res) => {
 });
 
 router.get('/mine', auth(), requireRole('owner'), (req, res) => {
-  const rows = db.prepare('SELECT * FROM properties WHERE owner_id=? ORDER BY created_at DESC').all(req.user.id).map(parse);
+  const rows = db.prepare(`SELECT p.*,
+      (SELECT status FROM service_fees WHERE property_id=p.id AND role='owner' ORDER BY id DESC LIMIT 1) AS fee_status,
+      (SELECT reject_reason FROM service_fees WHERE property_id=p.id AND role='owner' ORDER BY id DESC LIMIT 1) AS fee_reject_reason
+    FROM properties p WHERE p.owner_id=? ORDER BY p.created_at DESC`).all(req.user.id).map(parse);
   res.json(rows);
 });
 
-router.get('/:id', (req, res) => {
-  const row = db.prepare(`SELECT p.*, u.username AS owner_name, u.email AS owner_email
+router.get('/:id', auth(false), (req, res) => {
+  const row = db.prepare(`SELECT p.*, u.username AS owner_name
     FROM properties p JOIN users u ON u.id=p.owner_id WHERE p.id=?`).get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Not found' });
+  // Listings that are not live are visible only to their owner and the admin.
+  if (row.status !== 'available' && !(req.user && (req.user.role === 'admin' || req.user.id === row.owner_id)))
+    return res.status(404).json({ error: 'Not found' });
 
   const booked = db.prepare(`SELECT check_in, check_out FROM bookings
     WHERE property_id=? AND status IN ('pending','confirmed')`).all(req.params.id);
@@ -119,14 +131,11 @@ router.post('/', auth(), requireRole('owner'), (req, res) => {
   if (!Array.isArray(b.images) || b.images.length < 5) {
     return res.status(400).json({ error: 'At least 5 images required' });
   }
-  if (!b.payment_method || !['card','paypal','bank_transfer'].includes(b.payment_method)) {
-    return res.status(400).json({ error: 'Payment method required' });
+  if (!validImages(b.images)) {
+    return res.status(400).json({ error: 'Photos must be uploaded files or https links.' });
   }
-
-  const OWNER_FEE = 100;
-  const paidNow = b.payment_method === 'card' || b.payment_method === 'paypal';
-  const feeStatus = paidNow ? 'paid' : 'pending';
-  const txRef = 'LIST-' + Date.now().toString(36).toUpperCase();
+  // The listing starts hidden. It goes live after the owner pays the listing fee
+  // (My Listings page) and the admin verifies that payment.
 
   const info = db.prepare(`INSERT INTO properties
     (owner_id,title,description,property_type,address,city,neighborhood,country,
@@ -145,26 +154,12 @@ router.post('/', auth(), requireRole('owner'), (req, res) => {
     JSON.stringify(b.rules || []),
     JSON.stringify(b.images || []),
     b.contact_phone || '',
-    paidNow ? 'available' : 'pending_payment'
+    'pending_payment'
   );
 
   const propertyId = info.lastInsertRowid;
 
-  db.prepare(`INSERT INTO service_fees (user_id,property_id,role,amount,method,status,transaction_ref)
-    VALUES (?,?,?,?,?,?,?)`).run(
-    req.user.id, propertyId, 'owner', OWNER_FEE, b.payment_method, feeStatus, txRef
-  );
-
-  const admins = db.prepare("SELECT id FROM users WHERE role='admin'").all();
-  admins.forEach(a => {
-    db.prepare(`INSERT INTO notifications (user_id,type,title,body,link) VALUES (?,?,?,?,?)`).run(
-      a.id, 'revenue', `🏠 Owner listing fee: ${OWNER_FEE} ETB`, `${b.title} • ${b.payment_method}`, '/admin'
-    );
-    const n = db.prepare('SELECT * FROM notifications WHERE id=last_insert_rowid()').get();
-    req.io.to(`user_${a.id}`).emit('notification', n);
-  });
-
-  res.json({ id: propertyId, serviceFee: OWNER_FEE, paid: paidNow });
+  res.json({ id: propertyId, status: 'pending_payment' });
 });
 
 router.put('/:id', auth(), requireRole('owner'), (req, res) => {
@@ -174,6 +169,7 @@ router.put('/:id', auth(), requireRole('owner'), (req, res) => {
 
   const b = req.body;
   if (!Array.isArray(b.images) || b.images.length < 5) return res.status(400).json({ error: 'At least 5 images required' });
+  if (!validImages(b.images)) return res.status(400).json({ error: 'Photos must be uploaded files or https links.' });
 
   if (!isValidNum(b.price_per_night, { min: 1 })) return res.status(400).json({ error: 'Price must be positive' });
   if (!isValidNum(b.bedrooms, { min: 1, integer: true })) return res.status(400).json({ error: 'Bedrooms must be ≥ 1' });
@@ -202,8 +198,14 @@ router.delete('/:id', auth(), requireRole('owner'), (req, res) => {
   const p = db.prepare('SELECT * FROM properties WHERE id=?').get(req.params.id);
   if (!p) return res.status(404).json({ error: 'Not found' });
   if (p.owner_id !== req.user.id) return res.status(403).json({ error: 'Forbidden' });
-  db.prepare('DELETE FROM properties WHERE id=?').run(req.params.id);
-  res.json({ ok: true });
+  try {
+    db.prepare('DELETE FROM properties WHERE id=?').run(req.params.id);
+    res.json({ ok: true });
+  } catch (e) {
+    // It already has bookings/schedules, so it cannot be erased. Hide it instead.
+    db.prepare("UPDATE properties SET status='rejected' WHERE id=?").run(req.params.id);
+    res.json({ ok: true, hidden: true });
+  }
 });
 
 router.post('/:id/reviews', auth(), (req, res) => {

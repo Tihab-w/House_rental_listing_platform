@@ -14,6 +14,8 @@ function notify(io, userId, payload) {
 function overlaps(propertyId, checkIn, checkOut, ignoreId = null) {
   const q = `SELECT 1 FROM bookings
     WHERE property_id=? AND status IN ('pending','confirmed')
+    AND NOT (status='pending' AND created_at < datetime('now','-2 day')
+        AND NOT EXISTS (SELECT 1 FROM payments pp WHERE pp.booking_id=bookings.id AND pp.status IN ('pending','paid')))
     AND NOT (check_out <= ? OR check_in >= ?)
     ${ignoreId ? 'AND id != ?' : ''}`;
   const args = ignoreId
@@ -75,6 +77,8 @@ router.get('/availability/:propertyId', (req, res) => {
   const bookings = db.prepare(`
     SELECT check_in, check_out FROM bookings 
     WHERE property_id = ? AND status IN ('pending', 'confirmed')
+    AND NOT (status='pending' AND created_at < datetime('now','-2 day')
+        AND NOT EXISTS (SELECT 1 FROM payments pp WHERE pp.booking_id=bookings.id AND pp.status IN ('pending','paid')))
   `).all(req.params.propertyId);
   res.json(bookings);
 });
@@ -89,7 +93,7 @@ router.get('/mine', auth(), (req, res) => {
     FROM bookings b
     JOIN properties p ON p.id = b.property_id
     JOIN users u ON u.id = p.owner_id
-    LEFT JOIN payments pay ON pay.booking_id = b.id
+    LEFT JOIN payments pay ON pay.id = (SELECT MAX(id) FROM payments WHERE booking_id = b.id)
     WHERE b.customer_id = ?
     ORDER BY b.created_at DESC
   `).all(req.user.id);
@@ -113,7 +117,7 @@ router.get('/owner', auth(), requireRole('owner'), (req, res) => {
     FROM bookings b
     JOIN properties p ON p.id = b.property_id
     JOIN users u ON u.id = b.customer_id
-    LEFT JOIN payments pay ON pay.booking_id = b.id
+    LEFT JOIN payments pay ON pay.id = (SELECT MAX(id) FROM payments WHERE booking_id = b.id)
     WHERE p.owner_id = ?
     ORDER BY b.created_at DESC
   `).all(req.user.id);
@@ -140,7 +144,24 @@ router.patch('/:id/status', auth(), requireRole('owner'), (req, res) => {
   if (b.owner_id !== req.user.id)
     return res.status(403).json({ error: 'Forbidden' });
 
+  if (status === 'confirmed') {
+    const paid = db.prepare("SELECT 1 FROM payments WHERE booking_id=? AND status='paid'").get(b.id);
+    if (!paid) return res.status(400).json({ error: 'The customer’s service fee has not been verified by the admin yet.' });
+  }
+  if (b.status === 'completed' || b.status === 'cancelled' || b.status === 'declined')
+    return res.status(400).json({ error: `This booking is already ${b.status}.` });
+
   db.prepare('UPDATE bookings SET status=? WHERE id=?').run(status, req.params.id);
+
+  // Declined after the customer already paid the fee: the admin must refund manually.
+  if (status === 'declined') {
+    const paidFee = db.prepare("SELECT 1 FROM payments WHERE booking_id=? AND status='paid'").get(b.id);
+    if (paidFee) {
+      db.prepare("SELECT id FROM users WHERE role='admin'").all().forEach(a =>
+        notify(req.io, a.id, { type: 'revenue', title: '↩️ Refund needed',
+          body: `Booking #${b.id} was declined after the fee was paid.`, link: '/admin' }));
+    }
+  }
 
   const titles = {
     confirmed: '✅ Booking confirmed!',
@@ -200,7 +221,7 @@ router.get('/:id', auth(), (req, res) => {
     JOIN properties p ON p.id = b.property_id
     JOIN users u ON u.id = p.owner_id
     JOIN users c ON c.id = b.customer_id
-    LEFT JOIN payments pay ON pay.booking_id = b.id
+    LEFT JOIN payments pay ON pay.id = (SELECT MAX(id) FROM payments WHERE booking_id = b.id)
     WHERE b.id = ?
   `).get(req.params.id);
 
