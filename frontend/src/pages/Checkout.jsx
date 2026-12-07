@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api from '../api';
+import ManualPayment from '../components/ManualPayment';
 
 const SERVICE_FEE_RATE = 0.05;
 
@@ -8,63 +9,50 @@ export default function Checkout() {
   const { bookingId } = useParams();
   const nav = useNavigate();
   const [booking, setBooking] = useState(null);
-  const [method, setMethod] = useState('card');
-  const [card, setCard] = useState({ number: '', name: '', exp: '', cvc: '' });
-  const [processing, setProcessing] = useState(false);
   const [done, setDone] = useState(null);
-  const [err, setErr] = useState('');
 
-  useEffect(() => {
-    api.get('/bookings/mine').then(r => {
-      const b = r.data.find(x => x.id === Number(bookingId));
-      if (!b) { nav('/'); return; }
-      setBooking(b);
-    }).catch(() => {});
-  }, [bookingId, nav]);
+  const load = () => api.get('/bookings/mine').then(r => {
+    const b = r.data.find(x => x.id === Number(bookingId));
+    if (!b) { nav('/'); return; }
+    setBooking(b);
+  }).catch(() => {});
+
+  useEffect(() => { load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [bookingId]);
 
   if (!booking) return <p style={{ padding: 40 }}>Loading…</p>;
 
   const total = Number(booking.total_price);
-  const subtotal = Math.round((total / (1 + SERVICE_FEE_RATE)) * 100) / 100;
-  const serviceFee = Math.round((total - subtotal) * 100) / 100;
+  const rent = Math.round((total / (1 + SERVICE_FEE_RATE)) * 100) / 100;
+  const fee = Math.round((total - rent) * 100) / 100;
 
-  const validateCard = () => {
-    const num = card.number.replace(/\s/g, '');
-    if (num.length < 12) return 'Card number too short';
-    if (!/^\d+$/.test(num)) return 'Card number must be digits';
-    if (!card.name.trim()) return 'Enter cardholder name';
-    if (!/^\d{2}\/\d{2}$/.test(card.exp)) return 'Expiry must be MM/YY';
-    if (card.cvc.length < 3) return 'CVC must be at least 3 digits';
-    return null;
+  const submit = async (data) => {
+    const r = await api.post('/payments', { booking_id: booking.id, ...data });
+    setDone(r.data);
   };
 
-  const pay = async () => {
-    setErr('');
-    if (method === 'card') {
-      const v = validateCard();
-      if (v) return setErr(v);
-    }
-    setProcessing(true);
-    setTimeout(async () => {
-      try {
-        const r = await api.post('/payments', { booking_id: booking.id, method });
-        setDone(r.data);
-      } catch (e) {
-        setErr(e.response?.data?.error || 'Payment failed');
-      } finally { setProcessing(false); }
-    }, 700);
-  };
+  const pending = done || booking.payment_status === 'pending';
+  const paid = booking.payment_status === 'paid';
 
-  if (done) {
-    const p = done.payment;
+  if (paid) {
     return (
       <div className="container section">
         <div className="pay-success">
-          <h1>{done.confirmed ? '✅ Payment Confirmed' : '⏳ Awaiting Admin Verification'}</h1>
-          <p><b>{p.method.toUpperCase()}</b> — Amount: <b>ETB {p.amount.toLocaleString()}</b></p>
-          <p>Reference: <code>{p.transaction_ref}</code></p>
-          {done.serviceFee != null && <p className="muted">Includes a service fee of <b>ETB {done.serviceFee.toLocaleString()}</b>.</p>}
-          {!done.confirmed && <p className="muted">Bank transfers are verified by the admin from the dashboard.</p>}
+          <h1>✅ Booking confirmed</h1>
+          <p>Your service fee was verified. Pay the rent <b>ETB {rent.toLocaleString()}</b> directly to the owner as agreed.</p>
+          <button className="btn-primary" onClick={() => nav('/bookings')}>My Bookings</button>
+        </div>
+      </div>
+    );
+  }
+
+  if (pending) {
+    return (
+      <div className="container section">
+        <div className="pay-success">
+          <h1>⏳ Waiting for admin verification</h1>
+          <p>Service fee: <b>ETB {fee.toLocaleString()}</b></p>
+          <p>Reference: <code>{done?.payment?.transaction_ref || booking.transaction_ref}</code></p>
+          <p className="muted">We will notify you as soon as the admin has checked your payment and confirmed the booking.</p>
           <div className="row" style={{ justifyContent: 'center' }}>
             <button className="btn-primary" onClick={() => nav('/bookings')}>My Bookings</button>
             <button className="btn-ghost" onClick={() => nav('/')}>Browse more</button>
@@ -86,63 +74,20 @@ export default function Checkout() {
           <hr />
           <div style={{ fontSize: 14, lineHeight: 1.9 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Subtotal</span><span>ETB {subtotal.toLocaleString()}</span>
+              <span>Rent (paid directly to the owner)</span><span>ETB {rent.toLocaleString()}</span>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', color: '#8b93a5' }}>
-              <span>Service fee (5%)</span><span>ETB {serviceFee.toLocaleString()}</span>
-            </div>
-            <hr style={{ margin: '10px 0' }} />
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 18, fontWeight: 700 }}>
-              <span>Total</span><span>ETB {total.toLocaleString()}</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 18, fontWeight: 700, marginTop: 8 }}>
+              <span>Service fee to pay now (5%)</span><span>ETB {fee.toLocaleString()}</span>
             </div>
           </div>
+          <p className="muted" style={{ marginTop: 12 }}>
+            The service fee confirms your booking. It is paid to the platform; the rent is arranged with the owner.
+          </p>
         </div>
 
         <div className="panel">
-          <h3>Payment method</h3>
-          <div className="pay-methods">
-            {[
-              { id: 'card', label: '💳 Credit/Debit Card' },
-              { id: 'paypal', label: '🅿 PayPal' },
-              { id: 'bank_transfer', label: '🏦 CBE / Bank Transfer' }
-            ].map(m => (
-              <label key={m.id} className={`pay-option ${method === m.id ? 'active' : ''}`}>
-                <input type="radio" name="pm" checked={method === m.id} onChange={() => setMethod(m.id)} />
-                {m.label}
-              </label>
-            ))}
-          </div>
-
-          {method === 'card' && (
-            <div className="card-form">
-              <label>Card Number</label>
-              <input placeholder="4242 4242 4242 4242" value={card.number} onChange={e => setCard({ ...card, number: e.target.value })} />
-              <label>Cardholder Name</label>
-              <input value={card.name} onChange={e => setCard({ ...card, name: e.target.value })} />
-              <div className="two">
-                <div><label>Expiry (MM/YY)</label><input placeholder="12/28" value={card.exp} onChange={e => setCard({ ...card, exp: e.target.value })} /></div>
-                <div><label>CVC</label><input placeholder="123" value={card.cvc} onChange={e => setCard({ ...card, cvc: e.target.value })} /></div>
-              </div>
-            </div>
-          )}
-
-          {method === 'paypal' && <p className="muted">You will be redirected to PayPal (simulated) to complete payment.</p>}
-
-          {method === 'bank_transfer' && (
-            <div className="bank-info">
-              <p>Transfer the total to:</p>
-              <p><b>Bank:</b> Commercial Bank of Ethiopia (CBE)</p>
-              <p><b>Account:</b> 1000123456789</p>
-              <p><b>Name:</b> RentEase Ltd</p>
-              <p className="muted">After paying, click confirm below. Admin will verify your transfer.</p>
-            </div>
-          )}
-
-          {err && <div className="error">{err}</div>}
-
-          <button className="btn-primary full" onClick={pay} disabled={processing}>
-            {processing ? 'Processing…' : `Pay ETB ${total.toLocaleString()}`}
-          </button>
+          <h3>Pay the service fee</h3>
+          <ManualPayment amount={fee} onSubmit={submit} />
         </div>
       </div>
     </div>
