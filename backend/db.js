@@ -1,9 +1,15 @@
 const Database = require('better-sqlite3');
 const bcrypt = require('bcryptjs');
 const path = require('path');
+const fs = require('fs');
+const { DATA_DIR, UPLOAD_DIR, BACKUP_DIR } = require('./config');
 
-const db = new Database(path.join(__dirname, 'rental.db'));
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+fs.mkdirSync(BACKUP_DIR, { recursive: true });
+
+const db = new Database(path.join(DATA_DIR, 'rental.db'));
 db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (
@@ -26,7 +32,7 @@ CREATE TABLE IF NOT EXISTS properties (
   city TEXT,
   neighborhood TEXT,
   country TEXT,
-  price_per_night REAL NOT NULL, -- kept column name so DB queries don't break, but it represents monthly price now
+  price_per_night REAL NOT NULL, -- column name kept so queries don't break; it holds the MONTHLY price
   bedrooms INTEGER DEFAULT 1,
   bathrooms INTEGER DEFAULT 1,
   max_guests INTEGER DEFAULT 2,
@@ -77,8 +83,12 @@ CREATE TABLE IF NOT EXISTS service_fees (
   role TEXT NOT NULL CHECK(role IN ('customer','owner')),
   amount REAL NOT NULL,
   method TEXT NOT NULL,
-  status TEXT DEFAULT 'paid' CHECK(status IN ('pending','paid','failed')),
+  status TEXT DEFAULT 'pending' CHECK(status IN ('pending','paid','failed')),
   transaction_ref TEXT,
+  payer_phone TEXT,
+  verified_at DATETIME,
+  verified_by INTEGER,
+  reject_reason TEXT,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY(user_id) REFERENCES users(id)
 );
@@ -123,26 +133,65 @@ CREATE TABLE IF NOT EXISTS reviews (
 );
 `);
 
-// ============================================================
-// SEED DEMO USERS (No properties — you will add them)
-// ============================================================
-const userCount = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
+// ---------------------------------------------------------------
+// Upgrade an OLD local database (created before manual payments).
+// Adds the new columns only if they are missing. Safe to run every start.
+// ---------------------------------------------------------------
+function addColumn(table, column, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
+  if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+addColumn('service_fees', 'payer_phone', 'TEXT');
+addColumn('service_fees', 'verified_at', 'DATETIME');
+addColumn('service_fees', 'verified_by', 'INTEGER');
+addColumn('service_fees', 'reject_reason', 'TEXT');
 
-if (userCount === 0) {
-  const hash = (p) => bcrypt.hashSync(p, 10);
-  const insUser = db.prepare(
-    'INSERT INTO users (username,email,password,role) VALUES (?,?,?,?)'
-  );
+// A payment reference (e.g. a CBE "FT..." number) can only be used ONCE.
+// This stops one real transfer being "reused" for many bookings.
+db.exec(`
+CREATE UNIQUE INDEX IF NOT EXISTS ux_payments_ref
+  ON payments(transaction_ref) WHERE status IN ('pending','paid');
+CREATE UNIQUE INDEX IF NOT EXISTS ux_fees_ref
+  ON service_fees(transaction_ref) WHERE transaction_ref IS NOT NULL AND status IN ('pending','paid');
+`);
 
-  insUser.run('admin',      'admin@demo.com', hash('admin123'), 'admin');
-  insUser.run('host_john',  'john@demo.com',  hash('123456'), 'owner');
-  insUser.run('host_mary',  'mary@demo.com',  hash('123456'), 'owner');
-  insUser.run('alice',      'alice@demo.com', hash('123456'), 'customer');
-  insUser.run('bob',        'bob@demo.com',   hash('123456'), 'customer');
+// ---------------------------------------------------------------
+// SAFETY: never run a public site with the old demo accounts.
+// ---------------------------------------------------------------
+const DEMO_EMAILS = ['admin@demo.com', 'john@demo.com', 'mary@demo.com', 'alice@demo.com', 'bob@demo.com'];
+const demoUsers = db.prepare(
+  `SELECT email FROM users WHERE email IN (${DEMO_EMAILS.map(() => '?').join(',')})`
+).all(...DEMO_EMAILS);
 
-  console.log('✅ Seeded admin: admin@demo.com / admin123');
-  console.log('✅ Seeded owners: john@demo.com, mary@demo.com  (password: 123456)');
-  console.log('✅ Seeded customers: alice@demo.com, bob@demo.com  (password: 123456)');
+if (demoUsers.length && process.env.NODE_ENV === 'production') {
+  console.error('\n❌ This database still contains the DEMO accounts (' +
+    demoUsers.map(u => u.email).join(', ') + ').');
+  console.error('   Their passwords are public (admin123 / 123456). Refusing to start in production.');
+  console.error('   Fix: use a fresh DATA_DIR (empty folder) on your host, or delete these users.\n');
+  process.exit(1);
+}
+
+// ---------------------------------------------------------------
+// The ONE admin account is created from environment variables,
+// only if no admin exists yet. No demo data is ever seeded.
+// ---------------------------------------------------------------
+const adminExists = db.prepare("SELECT 1 FROM users WHERE role='admin' LIMIT 1").get();
+if (!adminExists) {
+  const email = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const password = process.env.ADMIN_PASSWORD || '';
+  const username = (process.env.ADMIN_USERNAME || 'admin').trim();
+
+  if (email && password) {
+    if (password.length < 10) {
+      console.error('❌ ADMIN_PASSWORD must be at least 10 characters.');
+      process.exit(1);
+    }
+    db.prepare('INSERT INTO users (username,email,password,role) VALUES (?,?,?,?)')
+      .run(username, email, bcrypt.hashSync(password, 10), 'admin');
+    console.log(`✅ Admin account created: ${email}  (you can now remove ADMIN_PASSWORD from the environment)`);
+  } else {
+    console.warn('⚠️  No admin account exists yet. Set ADMIN_EMAIL and ADMIN_PASSWORD, then restart.');
+  }
 }
 
 module.exports = db;
