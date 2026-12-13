@@ -2,7 +2,7 @@ const router = require('express').Router();
 const db = require('../db');
 const { auth, requireRole } = require('../middleware/auth');
 
-function parse(p) {
+function parseFull(p) {
   if (!p) return p;
   return {
     ...p,
@@ -10,6 +10,37 @@ function parse(p) {
     images: JSON.parse(p.images || '[]'),
     rules: JSON.parse(p.rules || '[]')
   };
+}
+// Lists never include the owner's phone (only the detail page, for logged-in users).
+function parse(p) {
+  const x = parseFull(p);
+  if (x) delete x.contact_phone;
+  return x;
+}
+
+// Floor number only makes sense for these types (a house or villa has no "floor number").
+const FLOOR_TYPES = ['apartment', 'studio', 'condo', 'room', 'other'];
+const hasFloor = (type) => FLOOR_TYPES.includes(String(type || '').toLowerCase());
+
+// Phone: 9–15 digits, optional +. Returns the cleaned number or null.
+function cleanPhone(raw) {
+  const p = String(raw || '').replace(/[\s()-]/g, '');
+  return /^\+?\d{9,15}$/.test(p) ? p : null;
+}
+
+// Amenities / rules may include the owner's own ("Other") entries.
+// Trim, remove duplicates and empty ones, limit the length and the count.
+function cleanList(arr) {
+  if (!Array.isArray(arr)) return null;
+  const out = [];
+  for (const v of arr) {
+    if (typeof v !== 'string') return null;
+    const t = v.trim().replace(/\s+/g, ' ');
+    if (!t) continue;
+    if (t.length > 40 || /[<>]/.test(t)) return null;
+    if (!out.some(x => x.toLowerCase() === t.toLowerCase())) out.push(t);
+  }
+  return out.length <= 30 ? out : null;
 }
 
 // Photos must be our own uploads (/uploads/...) or a secure https link.
@@ -81,7 +112,7 @@ router.get('/mine', auth(), requireRole('owner'), (req, res) => {
   const rows = db.prepare(`SELECT p.*,
       (SELECT status FROM service_fees WHERE property_id=p.id AND role='owner' ORDER BY id DESC LIMIT 1) AS fee_status,
       (SELECT reject_reason FROM service_fees WHERE property_id=p.id AND role='owner' ORDER BY id DESC LIMIT 1) AS fee_reject_reason
-    FROM properties p WHERE p.owner_id=? ORDER BY p.created_at DESC`).all(req.user.id).map(parse);
+    FROM properties p WHERE p.owner_id=? ORDER BY p.created_at DESC`).all(req.user.id).map(parseFull);
   res.json(rows);
 });
 
@@ -98,7 +129,9 @@ router.get('/:id', auth(false), (req, res) => {
   const reviews = db.prepare(`SELECT r.*, u.username FROM reviews r
     JOIN users u ON u.id=r.customer_id WHERE r.property_id=? ORDER BY r.created_at DESC`).all(req.params.id);
 
-  res.json({ ...parse(row), bookedRanges: booked, reviews });
+  const out = parseFull(row);
+  if (!req.user) delete out.contact_phone; // only logged-in users see the owner's phone
+  res.json({ ...out, bookedRanges: booked, reviews });
 });
 
 router.post('/', auth(), requireRole('owner'), (req, res) => {
@@ -109,6 +142,18 @@ router.post('/', auth(), requireRole('owner'), (req, res) => {
   if (!b.neighborhood || !b.neighborhood.trim()) return res.status(400).json({ error: 'Neighborhood required' });
   if (!b.description || b.description.trim().length < 30) return res.status(400).json({ error: 'Description must be at least 30 characters' });
 
+  const phone = cleanPhone(b.contact_phone);
+  if (!phone) return res.status(400).json({ error: 'Your phone number is required so customers can contact you (e.g. +251911000000).' });
+  const amenities = cleanList(b.amenities);
+  const rules = cleanList(b.rules);
+  if (!amenities) return res.status(400).json({ error: 'Amenities: each item max 40 characters, up to 30 items.' });
+  if (!rules) return res.status(400).json({ error: 'House rules: each item max 40 characters, up to 30 items.' });
+
+  // The owner must have saved the account where customers pay the rent.
+  const me = db.prepare('SELECT pay_account_number, pay_account_name, pay_phone FROM users WHERE id=?').get(req.user.id);
+  if (!me.pay_account_number || !me.pay_account_name || !me.pay_phone)
+    return res.status(400).json({ error: 'Please save your payment details (account number, name, phone) first. Customers pay the rent there.' });
+
   // ----- STRICT NUMBER VALIDATION -----
   if (!isValidNum(b.price_per_night, { min: 1 })) return res.status(400).json({ error: 'Price must be a positive number' });
   if (!isValidNum(b.bedrooms, { min: 1, integer: true })) return res.status(400).json({ error: 'Bedrooms must be ≥ 1 (integer)' });
@@ -116,9 +161,12 @@ router.post('/', auth(), requireRole('owner'), (req, res) => {
   if (!isValidNum(b.max_guests, { min: 1, integer: true })) return res.status(400).json({ error: 'Max guests must be ≥ 1 (integer)' });
   if (!isValidNum(b.area_sqft, { min: 1 })) return res.status(400).json({ error: 'Area must be positive' });
 
-  if (b.floor_number !== null && b.floor_number !== undefined && b.floor_number !== '') {
+  const floorOk = hasFloor(b.property_type);
+  if (floorOk && b.floor_number !== null && b.floor_number !== undefined && b.floor_number !== '') {
     if (!isValidNum(b.floor_number, { min: 0, integer: true })) return res.status(400).json({ error: 'Floor number cannot be negative' });
   }
+  const floorValue = floorOk && b.floor_number !== '' && b.floor_number !== null && b.floor_number !== undefined
+    ? Number(b.floor_number) : null;
 
   if (b.year_built !== null && b.year_built !== undefined && b.year_built !== '') {
     const year = Number(b.year_built);
@@ -147,13 +195,13 @@ router.post('/', auth(), requireRole('owner'), (req, res) => {
     Number(b.price_per_night),
     Number(b.bedrooms), Number(b.bathrooms), Number(b.max_guests),
     Number(b.area_sqft),
-    b.floor_number !== '' && b.floor_number !== null ? Number(b.floor_number) : null,
+    floorValue,
     b.year_built !== '' && b.year_built !== null ? Number(b.year_built) : null,
     b.furnished || 'unfurnished',
-    JSON.stringify(b.amenities || []),
-    JSON.stringify(b.rules || []),
+    JSON.stringify(amenities),
+    JSON.stringify(rules),
     JSON.stringify(b.images || []),
-    b.contact_phone || '',
+    phone,
     'pending_payment'
   );
 
@@ -170,6 +218,19 @@ router.put('/:id', auth(), requireRole('owner'), (req, res) => {
   const b = req.body;
   if (!Array.isArray(b.images) || b.images.length < 5) return res.status(400).json({ error: 'At least 5 images required' });
   if (!validImages(b.images)) return res.status(400).json({ error: 'Photos must be uploaded files or https links.' });
+  const phone = cleanPhone(b.contact_phone);
+  if (!phone) return res.status(400).json({ error: 'Your phone number is required so customers can contact you (e.g. +251911000000).' });
+  const amenities = cleanList(b.amenities);
+  const rules = cleanList(b.rules);
+  if (!amenities) return res.status(400).json({ error: 'Amenities: each item max 40 characters, up to 30 items.' });
+  if (!rules) return res.status(400).json({ error: 'House rules: each item max 40 characters, up to 30 items.' });
+
+  const floorOk = hasFloor(b.property_type);
+  if (floorOk && b.floor_number !== null && b.floor_number !== undefined && b.floor_number !== '') {
+    if (!isValidNum(b.floor_number, { min: 0, integer: true })) return res.status(400).json({ error: 'Floor number cannot be negative' });
+  }
+  const floorValue = floorOk && b.floor_number !== '' && b.floor_number !== null && b.floor_number !== undefined
+    ? Number(b.floor_number) : null;
 
   if (!isValidNum(b.price_per_night, { min: 1 })) return res.status(400).json({ error: 'Price must be positive' });
   if (!isValidNum(b.bedrooms, { min: 1, integer: true })) return res.status(400).json({ error: 'Bedrooms must be ≥ 1' });
@@ -185,11 +246,11 @@ router.put('/:id', auth(), requireRole('owner'), (req, res) => {
     b.title, b.description, b.property_type, b.address, b.city, b.neighborhood, b.country,
     Number(b.price_per_night), Number(b.bedrooms), Number(b.bathrooms),
     Number(b.max_guests), Number(b.area_sqft),
-    b.floor_number !== '' && b.floor_number !== null ? Number(b.floor_number) : null,
+    floorValue,
     b.year_built !== '' && b.year_built !== null ? Number(b.year_built) : null,
-    b.furnished, JSON.stringify(b.amenities || []),
-    JSON.stringify(b.rules || []), JSON.stringify(b.images || []),
-    b.contact_phone || '', req.params.id
+    b.furnished, JSON.stringify(amenities),
+    JSON.stringify(rules), JSON.stringify(b.images || []),
+    phone, req.params.id
   );
   res.json({ ok: true });
 });

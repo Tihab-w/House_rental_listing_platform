@@ -5,7 +5,8 @@
 //   node scripts/import-listings.js my-listings.csv --photos ./photos             (really import)
 //
 // Rules: the owner (owner_email) must already be registered on the site as an
-// "owner". Each listing needs at least 5 photos (file names inside the photos
+// "owner" AND must have saved their payment details (account number, name, phone)
+// on the My Listings page. contact_phone is required. Each listing needs at least 5 photos (file names inside the photos
 // folder, separated by ;  — or https links). Only use photos you have the
 // owner's permission to publish. Imported listings go live immediately
 // (you, the admin, are vouching for them).
@@ -62,8 +63,12 @@ const insert = db.prepare(`INSERT INTO properties
 records.forEach((r, idx) => {
   const label = `Row ${idx + 2} "${r.title || '?'}"`;
   const errs = [];
-  const owner = db.prepare("SELECT id FROM users WHERE email=? AND role='owner'").get((r.owner_email || '').toLowerCase());
+  const owner = db.prepare("SELECT id, pay_account_number, pay_account_name, pay_phone FROM users WHERE email=? AND role='owner'").get((r.owner_email || '').toLowerCase());
   if (!owner) errs.push(`owner "${r.owner_email}" is not a registered owner account`);
+  else if (!owner.pay_account_number || !owner.pay_account_name || !owner.pay_phone)
+    errs.push(`owner "${r.owner_email}" has not saved payment details yet (My Listings page) — customers could not pay the rent`);
+  const phone = String(r.contact_phone || '').replace(/[\s()-]/g, '');
+  if (!/^\+?\d{9,15}$/.test(phone)) errs.push('contact_phone is required (e.g. +251911000000)');
   if (!r.title) errs.push('title missing');
   if (!r.city) errs.push('city missing');
   if (!r.neighborhood) errs.push('neighborhood missing');
@@ -98,9 +103,9 @@ records.forEach((r, idx) => {
   });
   insert.run(owner.id, r.title, r.description, r.property_type || 'apartment', r.address || '', r.city, r.neighborhood,
     'Ethiopia', price, beds, baths, guests, area,
-    r.floor_number ? Number(r.floor_number) : null, r.year_built ? Number(r.year_built) : null,
+    ['apartment', 'studio', 'condo', 'room', 'other'].includes((r.property_type || 'apartment').toLowerCase()) && r.floor_number ? Number(r.floor_number) : null, r.year_built ? Number(r.year_built) : null,
     r.furnished === 'furnished' ? 'furnished' : 'unfurnished',
-    JSON.stringify(list(r.amenities)), JSON.stringify(list(r.rules)), JSON.stringify(images), r.contact_phone || '');
+    JSON.stringify(list(r.amenities)), JSON.stringify(list(r.rules)), JSON.stringify(images), phone);
   console.log(`✔ Imported ${label}`);
 });
 
