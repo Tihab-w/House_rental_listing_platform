@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../api';
 import { useAuth } from '../context/useAuth';
 
@@ -7,10 +7,17 @@ export default function PropertyDetail() {
   const { id } = useParams();
   const nav = useNavigate();
   const { user } = useAuth();
+  const [search] = useSearchParams();
+  // "Extend stay" from My Bookings opens this page with ?extend=<date the stay ends>
+  const extendFrom = search.get('extend');
   
   const [p, setP] = useState(null);
   const [bookedDates, setBookedDates] = useState([]);
-  const [range, setRange] = useState({ check_in: '', check_out: '', guests: 1 });
+  const [range, setRange] = useState({
+    check_in: extendFrom && /^\d{4}-\d{2}-\d{2}$/.test(extendFrom) ? extendFrom : '',
+    check_out: '',
+    guests: 1
+  });
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(true);
   const [imgIndex, setImgIndex] = useState(0);
@@ -37,6 +44,14 @@ export default function PropertyDetail() {
 
   const isOverlapping = hasOverlap();
 
+  // One booking = at most 3 months (90 days).
+  const MAX_DAYS = 90;
+  const addDays = (iso, n) => new Date(new Date(iso).getTime() + n * 86400000).toISOString().slice(0, 10);
+  const today = new Date().toISOString().slice(0, 10);
+  const rawDays = range.check_in && range.check_out
+    ? Math.round((new Date(range.check_out) - new Date(range.check_in)) / 86400000) : 0;
+  const tooLong = rawDays > MAX_DAYS;
+
   const days = range.check_in && range.check_out && !isOverlapping
     ? Math.max(0, Math.ceil((new Date(range.check_out) - new Date(range.check_in)) / 86400000))
     : 0;
@@ -54,6 +69,7 @@ export default function PropertyDetail() {
     if (!range.check_in || !range.check_out) return setErr('Please select check-in and check-out dates.');
     if (new Date(range.check_in) >= new Date(range.check_out)) return setErr('Check-out must be after check-in.');
     if (isOverlapping) return setErr('The house is already taken for these dates. Please select other dates or find another house.');
+    if (tooLong) return setErr('One booking can be at most 3 months (90 days). To stay longer, extend during the last 7 days of your stay.');
 
     try {
       const r = await api.post('/bookings', { 
@@ -129,11 +145,23 @@ export default function PropertyDetail() {
           {err && <div className="error">{err}</div>}
           {isOverlapping && <div className="error" style={{ fontWeight: 600 }}>⚠️ The house is taken up to your selected dates. Please select other dates or find another house.</div>}
 
+          {extendFrom && (
+            <div className="muted" style={{ background: '#eef6ff', padding: 10, borderRadius: 8, fontSize: 13, marginBottom: 10 }}>
+              Extending your stay: your new booking starts when the current one ends ({extendFrom}).
+            </div>
+          )}
+
           <label>Check-in</label>
-          <input type="date" value={range.check_in} onChange={e => setRange({ ...range, check_in: e.target.value })} />
+          <input type="date" min={today} value={range.check_in} onChange={e => setRange({ ...range, check_in: e.target.value })} />
 
           <label>Check-out</label>
-          <input type="date" value={range.check_out} onChange={e => setRange({ ...range, check_out: e.target.value })} />
+          <input type="date" min={range.check_in ? addDays(range.check_in, 1) : today}
+            max={range.check_in ? addDays(range.check_in, MAX_DAYS) : undefined}
+            value={range.check_out} onChange={e => setRange({ ...range, check_out: e.target.value })} />
+          <p className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+            Maximum 3 months (90 days) per booking. To continue after that, extend during the last 7 days of your stay.
+          </p>
+          {tooLong && <div className="error" style={{ fontWeight: 600 }}>⚠️ Maximum stay per booking is 3 months (90 days).</div>}
 
           <label>Guests</label>
           <input type="number" min="1" max={p.max_guests} value={range.guests} onChange={e => setRange({ ...range, guests: e.target.value })} />
@@ -149,15 +177,27 @@ export default function PropertyDetail() {
                 <span>ETB {serviceFee.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
               </div>
               <div className="total" style={{ display: 'flex', justifyContent: 'space-between', marginTop: 10, paddingTop: 10, borderTop: '1px solid #e5e8ee', fontWeight: 700 }}>
-                <span>Total to pay</span>
+                <span>Total (rent + service fee)</span>
                 <span>ETB {total.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
               </div>
             </div>
           )}
 
-          <button className="btn-primary full" style={{ marginTop: 16 }} onClick={book} disabled={user?.role !== 'customer' || isOverlapping}>
+          {months > 0 && (
+            <p className="muted" style={{ fontSize: 12, marginTop: 8 }}>
+              Step 1: pay the 5% service fee. After the admin verifies it, step 2: pay the rent to the owner.
+            </p>
+          )}
+
+          <button className="btn-primary full" style={{ marginTop: 16 }} onClick={book} disabled={user?.role !== 'customer' || isOverlapping || tooLong}>
             {user?.role === 'customer' ? 'Book now & Pay' : 'Owners cannot book'}
           </button>
+
+          {p.contact_phone && (
+            <p style={{ marginTop: 14, textAlign: 'center' }}>
+              📞 Owner phone: <a href={`tel:${p.contact_phone}`}><b>{p.contact_phone}</b></a>
+            </p>
+          )}
 
           <button className="btn-ghost full" style={{ marginTop: 8 }} onClick={contact}>💬 Message owner</button>
         </aside>
