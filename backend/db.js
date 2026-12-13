@@ -19,6 +19,10 @@ CREATE TABLE IF NOT EXISTS users (
   password TEXT NOT NULL,
   role TEXT NOT NULL CHECK(role IN ('customer','owner','admin')),
   avatar TEXT,
+  phone TEXT,
+  pay_account_number TEXT,
+  pay_account_name TEXT,
+  pay_phone TEXT,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -59,6 +63,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   total_price REAL NOT NULL,
   status TEXT DEFAULT 'pending'
     CHECK(status IN ('pending','confirmed','declined','cancelled','completed')),
+  extends_booking_id INTEGER,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY(property_id) REFERENCES properties(id),
   FOREIGN KEY(customer_id) REFERENCES users(id)
@@ -71,6 +76,12 @@ CREATE TABLE IF NOT EXISTS payments (
   amount REAL NOT NULL,
   status TEXT DEFAULT 'pending' CHECK(status IN ('pending','paid','failed','refunded')),
   transaction_ref TEXT,
+  payer_name TEXT,
+  payer_account TEXT,
+  payer_phone TEXT,
+  verified_at DATETIME,
+  verified_by INTEGER,
+  reject_reason TEXT,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY(booking_id) REFERENCES bookings(id)
 );
@@ -85,6 +96,8 @@ CREATE TABLE IF NOT EXISTS service_fees (
   method TEXT NOT NULL,
   status TEXT DEFAULT 'pending' CHECK(status IN ('pending','paid','failed')),
   transaction_ref TEXT,
+  payer_name TEXT,
+  payer_account TEXT,
   payer_phone TEXT,
   verified_at DATETIME,
   verified_by INTEGER,
@@ -110,6 +123,8 @@ CREATE TABLE IF NOT EXISTS notifications (
   title TEXT NOT NULL,
   body TEXT,
   link TEXT,
+  ref_type TEXT,
+  ref_id INTEGER,
   is_read INTEGER DEFAULT 0,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -141,7 +156,22 @@ function addColumn(table, column, definition) {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
   if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
+addColumn('service_fees', 'payer_name', 'TEXT');
+addColumn('service_fees', 'payer_account', 'TEXT');
 addColumn('service_fees', 'payer_phone', 'TEXT');
+addColumn('bookings', 'extends_booking_id', 'INTEGER');
+addColumn('users', 'phone', 'TEXT');
+addColumn('users', 'pay_account_number', 'TEXT');
+addColumn('users', 'pay_account_name', 'TEXT');
+addColumn('users', 'pay_phone', 'TEXT');
+addColumn('payments', 'payer_name', 'TEXT');
+addColumn('payments', 'payer_account', 'TEXT');
+addColumn('payments', 'payer_phone', 'TEXT');
+addColumn('payments', 'verified_at', 'DATETIME');
+addColumn('payments', 'verified_by', 'INTEGER');
+addColumn('payments', 'reject_reason', 'TEXT');
+addColumn('notifications', 'ref_type', 'TEXT');
+addColumn('notifications', 'ref_id', 'INTEGER');
 addColumn('service_fees', 'verified_at', 'DATETIME');
 addColumn('service_fees', 'verified_by', 'INTEGER');
 addColumn('service_fees', 'reject_reason', 'TEXT');

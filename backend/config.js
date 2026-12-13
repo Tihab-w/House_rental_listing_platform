@@ -16,6 +16,11 @@ module.exports = {
   CUSTOMER_FEE_RATE: 0.05,   // 5% added to the rent total on every booking
   OWNER_LISTING_FEE: 100,    // one-time fee to publish a listing
 
+  // Booking rules
+  MAX_BOOKING_DAYS: 90,      // one booking = at most 3 months (30 days = 1 month)
+  EXTEND_WINDOW_DAYS: 7,     // a stay can be extended during the last 7 days before it ends
+  EXTEND_GAP_DAYS: 7,        // a new booking starting within 7 days after the old one counts as a continuation
+
   // Where customers/owners send the service fee. Set these in your host's
   // environment variables (never hard-code account numbers in the code).
   payeeMethods() {
