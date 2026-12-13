@@ -61,21 +61,21 @@ export default function Footer() {
             <h5>Contact Us</h5>
             <div className="footer-contact-row">
               <span className="ico">📞</span>
-              <span>(800) 123-4567</span>
+              <span><a href="tel:0932660459">0932660459</a></span>
             </div>
             <div className="footer-contact-row">
               <span className="ico">✉️</span>
-              <span>hello@rentease.com</span>
+              <span><a href="mailto:rentease@gmail.com">rentease@gmail.com</a></span>
             </div>
             <div className="footer-contact-row">
               <span className="ico">📍</span>
-              <span>123 Urban Street<br />New York, NY 10001</span>
+              <span>Addis Ababa, Ethiopia</span>
             </div>
           </div>
         </div>
 
         <div className="footer-bottom">
-          <span>© 2025 RentEase. All rights reserved.</span>
+          <span>© {new Date().getFullYear()} RentEase. All rights reserved.</span>
           <div>
             <a href="#">Privacy Policy</a>
             <a href="#">Terms of Service</a>

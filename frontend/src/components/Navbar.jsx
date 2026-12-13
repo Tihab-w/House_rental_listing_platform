@@ -12,13 +12,19 @@ export default function Navbar() {
       <div className="top-bar">
         <div className="container">
           <div className="info">
-            <span>🏠 1200+ Apartments Listed</span>
-            <span>⭐ 4.8/5 Ratings From Our Residents</span>
+            <span>🏠 House rentals in Ethiopia</span>
+            <span>💳 Pay with CBE or Telebirr</span>
           </div>
           <div className="info">
-            <span>📞 (800) 123-4567</span>
             {!user && <Link to="/login">Sign In / Register</Link>}
-            {user && <span>👤 {user.username}</span>}
+            {user && (
+              <Link to="/profile" title="My profile">
+                {user.avatar
+                  ? <img src={user.avatar} alt="" style={{ width: 20, height: 20, borderRadius: '50%', objectFit: 'cover', verticalAlign: 'middle', marginRight: 6 }} />
+                  : '👤 '}
+                {user.username}
+              </Link>
+            )}
           </div>
         </div>
       </div>
@@ -39,6 +45,7 @@ export default function Navbar() {
             {user?.role === 'owner' && <Link to="/owner/analytics">Analytics</Link>}
             {user?.role === 'admin' && <Link to="/admin">Admin</Link>}
             {user && <Link to="/chat">Chat</Link>}
+            {user && <Link to="/profile">Profile</Link>}
           </div>
 
           <div className="nav-links">
@@ -52,7 +59,7 @@ export default function Navbar() {
             ) : (
               <>
                 <Link to="/login" className="btn-ghost">Sign In</Link>
-                <Link to="/register" className="btn-primary">List Your Property</Link>
+                <Link to="/register" className="btn-primary">Sign Up</Link>
               </>
             )}
           </div>
