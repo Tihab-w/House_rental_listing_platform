@@ -1,8 +1,13 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import api from '../api';
 
 export default function AdminDashboard() {
-  const [tab, setTab] = useState('overview');
+  // The tab lives in the address (/admin?tab=fees) so a notification can open it directly.
+  const [search, setSearch] = useSearchParams();
+  const tab = search.get('tab') || 'overview';
+  const setTab = (t) => setSearch({ tab: t });
+  const [older, setOlder] = useState(null); // archive of payments checked more than 1 month ago
   const [stats, setStats] = useState(null);
   const [users, setUsers] = useState([]);
   const [props, setProps] = useState([]);
@@ -25,17 +30,26 @@ export default function AdminDashboard() {
 
   useEffect(() => { load(); }, []);
 
+  const base = (f) => `/admin/fees/${f.id}`;
+
   const verifyFee = async (f) => {
-    if (!confirm(`Only verify if you SEE ETB ${f.amount} with reference ${f.transaction_ref} in your bank/Telebirr statement.\n\nVerify now?`)) return;
-    try { await api.patch(`/admin/fees/${f.id}/verify`); } catch (e) { alert(e.response?.data?.error || 'Failed'); }
+    const who = f.payer_account ? `account ${f.payer_account}` : `phone ${f.payer_phone}`;
+    const text = `Only verify if you SEE ETB ${f.amount} with transaction ID ${f.transaction_ref} (from ${f.payer_name}, ${who}) in your bank/Telebirr statement.\n\nVerify now?`;
+    if (!confirm(text)) return;
+    try { await api.patch(`${base(f)}/verify`); } catch (e) { alert(e.response?.data?.error || 'Failed'); }
     load();
   };
 
   const rejectFee = async (f) => {
-    const reason = prompt('Why is this payment rejected? (the user will see this)', 'Payment not found in our statement.');
+    const reason = prompt('Why is this payment rejected? (the user will see this)', 'Payment not found.');
     if (!reason) return;
-    try { await api.patch(`/admin/fees/${f.id}/reject`, { reason }); } catch (e) { alert(e.response?.data?.error || 'Failed'); }
+    try { await api.patch(`${base(f)}/reject`, { reason }); } catch (e) { alert(e.response?.data?.error || 'Failed'); }
     load();
+  };
+
+  const loadOlder = async () => {
+    const r = await api.get('/admin/fees?archive=1');
+    setOlder(r.data);
   };
 
   const setListing = async (p, status) => {
@@ -80,7 +94,7 @@ export default function AdminDashboard() {
         <button className={`btn-${tab === 'users' ? 'primary' : 'ghost'}`} onClick={() => setTab('users')}>Users ({users.length})</button>
         <button className={`btn-${tab === 'props' ? 'primary' : 'ghost'}`} onClick={() => setTab('props')}>Properties ({props.length})</button>
         <button className={`btn-${tab === 'bookings' ? 'primary' : 'ghost'}`} onClick={() => setTab('bookings')}>Bookings ({bookings.length})</button>
-        <button className={`btn-${tab === 'fees' ? 'primary' : 'ghost'}`} onClick={() => setTab('fees')}>Service Fees ({fees.length})</button>
+        <button className={`btn-${tab === 'fees' ? 'primary' : 'ghost'}`} onClick={() => setTab('fees')}>Service Fees ({fees.filter(f => f.status === 'pending').length} pending)</button>
       </div>
 
       {tab === 'overview' && (
@@ -142,6 +156,7 @@ export default function AdminDashboard() {
             <div key={b.id} className="mini-row">
               <b>#{b.id} {b.property_title}</b> — {b.customer_name} → {b.owner_name}
               <div className="muted">{b.check_in} → {b.check_out} • ETB {b.total_price?.toLocaleString()} • <span className={`status ${b.status}`}>{b.status}</span></div>
+              <div className="muted">Service fee: {b.fee_status || 'not paid'} • Rent (owner confirms): {b.rent_status || 'not paid'}</div>
             </div>
           ))}
         </div>
@@ -149,15 +164,27 @@ export default function AdminDashboard() {
 
       {tab === 'fees' && (
         <div className="panel">
-          <h3>Service Fees — pending first</h3>
-          <p className="muted">Check your CBE / Telebirr statement. Verify only when the amount AND reference match.</p>
-          {fees.map(f => (
-            <div key={f.id} className="mini-row">
-              <b>{f.username}</b> ({f.role}) — <b>ETB {f.amount.toLocaleString()}</b> • {f.method} • <span className={`status ${f.status}`}>{f.status}</span>
-              <div>Reference: <code>{f.transaction_ref}</code>{f.payer_phone ? ` • paid from ${f.payer_phone}` : ''}</div>
+          <h3>Payments to check — pending first</h3>
+          <p className="muted">
+            Verify only when the amount AND transaction ID match your CBE / Telebirr statement.
+            The rent is paid to the owner and is confirmed by the owner, so it is not listed here.
+            Checked payments stay in this list for 1 month, then move to the archive (they still count in the totals).
+          </p>
+          {[...fees, ...(older || [])].map(f => (
+            <div key={`fee-${f.id}`} className="mini-row">
+              <b>{f.role === 'owner' ? '🏷 Listing fee' : '💵 Service fee'}</b>
+              {' — '}<b>ETB {f.amount.toLocaleString()}</b> • {f.method?.toUpperCase()} • <span className={`status ${f.status}`}>{f.status}</span>
+              <div>Transaction ID: <code>{f.transaction_ref}</code></div>
+              <div>
+                Paid by <b>{f.payer_name || f.username}</b>
+                {f.payer_account ? ` • CBE account ${f.payer_account}` : ''}
+                {f.payer_phone ? ` • Telebirr phone ${f.payer_phone}` : ''}
+                {' '}({f.email})
+              </div>
               <div className="muted">
                 {f.role === 'owner' ? `Listing: ${f.property_title || '-'}` : `Booking #${f.booking_id}: ${f.booking_title || ''} ${f.check_in || ''} → ${f.check_out || ''}`}
                 {' • '}{new Date(f.created_at).toLocaleString()}
+                {f.verified_at ? ` • checked ${new Date(f.verified_at + 'Z').toLocaleDateString()}` : ''}
               </div>
               {f.reject_reason && <div className="muted">Rejected: {f.reject_reason}</div>}
               {f.status === 'pending' && (
@@ -168,7 +195,10 @@ export default function AdminDashboard() {
               )}
             </div>
           ))}
-          {fees.length === 0 && <p className="muted">No payments yet.</p>}
+          {fees.length === 0 && <p className="muted">Nothing to check right now.</p>}
+          {older === null
+            ? <button className="btn-ghost" style={{ marginTop: 12 }} onClick={loadOlder}>Show older records (more than 1 month)</button>
+            : <p className="muted" style={{ marginTop: 12 }}>Older records shown above ({older.length}).</p>}
         </div>
       )}
     </div>
