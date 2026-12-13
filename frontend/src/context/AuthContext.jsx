@@ -25,11 +25,17 @@ export function AuthProvider({ children }) {
     const s = connectSocket();
     if (!s) return;
     const onNotif = (n) => setNotifications(prev => [n, ...prev]);
+    // The thing a notification was about (e.g. a payment) has been handled by someone:
+    // mark every notification about it as read.
+    const onRead = ({ ref_type, ref_id }) =>
+      setNotifications(prev => prev.map(n =>
+        (n.ref_type === ref_type && n.ref_id === ref_id) ? { ...n, is_read: 1 } : n));
     s.on('notification', onNotif);
+    s.on('notification:read', onRead);
     api.get('/notifications').then(r => setNotifications(r.data)).catch(() => {});
     const t = setTimeout(() => setSocketReady(v => v + 1), 0);
-    return () => { clearTimeout(t); s.off('notification', onNotif); };
-  }, [user]);
+    return () => { clearTimeout(t); s.off('notification', onNotif); s.off('notification:read', onRead); };
+  }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const login = async (identifier, password) => {
     const r = await api.post('/auth/login', { identifier, password });
@@ -52,11 +58,21 @@ export function AuthProvider({ children }) {
     setNotifications([]);
   };
 
+  // After the profile changed: show the new name/photo everywhere (and keep the new token).
+  const updateSession = (nextUser, token) => {
+    if (token) localStorage.setItem('token', token);
+    setUser(prev => ({ ...prev, ...nextUser }));
+  };
+
+  // A notification that was seen/clicked is read for good.
+  const markRead = async (id) => {
+    setNotifications(prev => prev.map(n => (n.id === id ? { ...n, is_read: 1 } : n)));
+    try { await api.patch(`/notifications/${id}/read`); } catch { /* ignore */ }
+  };
+
   const markAllRead = async () => {
-    try {
-      await api.patch('/notifications/read-all');
-      setNotifications(prev => prev.map(n => ({ ...n, is_read: 1 })));
-    } catch {}
+    setNotifications(prev => prev.map(n => ({ ...n, is_read: 1 })));
+    try { await api.patch('/notifications/read-all'); } catch { /* ignore */ }
   };
 
   const unreadCount = notifications.filter(n => !n.is_read).length;
@@ -64,8 +80,8 @@ export function AuthProvider({ children }) {
   return (
     <AuthCtx.Provider
       value={{
-        user, loading, login, register, logout,
-        notifications, markAllRead, unreadCount, socketReady
+        user, loading, login, register, logout, updateSession,
+        notifications, markRead, markAllRead, unreadCount, socketReady
       }}
     >
       {children}
