@@ -88,6 +88,8 @@ app.use('/api/notifications', require('./routes/notifications'));
 app.use('/api/cleaning',      require('./routes/cleaning'));
 app.use('/api/analytics',     require('./routes/analytics'));
 app.use('/api/admin',         require('./routes/admin'));
+app.use('/api/owner',         require('./routes/owner'));
+app.use('/api/profile',       require('./routes/profile'));
 
 app.get('/api/health', (_req, res) => res.json({ ok: true }));
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));

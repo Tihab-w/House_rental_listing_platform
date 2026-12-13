@@ -26,7 +26,7 @@ router.post('/register', (req, res) => {
     'INSERT INTO users (username,email,password,role) VALUES (?,?,?,?)'
   ).run(username, email, hash, role);
 
-  const user = db.prepare('SELECT id,username,email,role FROM users WHERE id=?')
+  const user = db.prepare('SELECT id,username,email,role,phone,avatar FROM users WHERE id=?')
     .get(info.lastInsertRowid);
   res.json({ token: sign(user), user });
 });
@@ -42,12 +42,12 @@ router.post('/login', (req, res) => {
   if (!user || !bcrypt.compareSync(password, user.password))
     return res.status(401).json({ error: 'Invalid credentials' });
 
-  const clean = { id: user.id, username: user.username, email: user.email, role: user.role };
+  const clean = { id: user.id, username: user.username, email: user.email, role: user.role, phone: user.phone, avatar: user.avatar };
   res.json({ token: sign(clean), user: clean });
 });
 
 router.get('/me', auth(), (req, res) => {
-  const user = db.prepare('SELECT id,username,email,role FROM users WHERE id=?')
+  const user = db.prepare('SELECT id,username,email,role,phone,avatar FROM users WHERE id=?')
     .get(req.user.id);
   res.json(user);
 });
